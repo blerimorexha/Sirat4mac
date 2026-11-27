@@ -14,17 +14,56 @@ let siratDataDir = siratApp + "/Wrapper/Runner.app/Frameworks/App.framework/flut
 struct PrayerDef {
     let key: String
     let name: String
-    let isPrayer: Bool   // sunrise ends a prayer time instead of starting one: no notification
+    let isPrayer: Bool          // sunrise ends a prayer time instead of starting one: no notification
+    let symbol: String          // SF Symbol; the ".fill" variant is used in notifications
+    let sky: (UInt32, UInt32)   // notification tile colours, top → bottom
 }
 
 let prayerDefs: [PrayerDef] = [
-    .init(key: "imsak",   name: "Imsaku",           isPrayer: true),
-    .init(key: "sunrise", name: "Lindja e diellit", isPrayer: false),
-    .init(key: "dhuhr",   name: "Dreka",            isPrayer: true),
-    .init(key: "asr",     name: "Ikindia",          isPrayer: true),
-    .init(key: "maghrib", name: "Akshami",          isPrayer: true),
-    .init(key: "isha",    name: "Jacia",            isPrayer: true),
+    .init(key: "imsak",   name: "Imsaku",           isPrayer: true,  symbol: "sun.horizon", sky: (0x1E2A5A, 0xF28C5B)),
+    .init(key: "sunrise", name: "Lindja e diellit", isPrayer: false, symbol: "sunrise",     sky: (0xF39A5B, 0xFBD786)),
+    .init(key: "dhuhr",   name: "Dreka",            isPrayer: true,  symbol: "sun.max",     sky: (0x2F86DA, 0x8CC8F5)),
+    .init(key: "asr",     name: "Ikindia",          isPrayer: true,  symbol: "sun.min",     sky: (0x4F8FD0, 0xF2BE6A)),
+    .init(key: "maghrib", name: "Akshami",          isPrayer: true,  symbol: "moon",        sky: (0x2E2A6B, 0xC0567A)),
+    .init(key: "isha",    name: "Jacia",            isPrayer: true,  symbol: "moon.stars",  sky: (0x0B1330, 0x22336A)),
 ]
+
+// MARK: - Icons
+
+func color(_ hex: UInt32) -> NSColor {
+    NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
+            blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+}
+
+/// Outline icon for the menu bar and the list; follows light and dark mode.
+func menuIcon(_ prayer: PrayerDef, size: CGFloat) -> NSImage? {
+    let image = NSImage(systemSymbolName: prayer.symbol, accessibilityDescription: prayer.name)?
+        .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: size, weight: .regular))
+    image?.isTemplate = true
+    return image
+}
+
+/// A rounded sky-coloured tile with the prayer's white icon, as PNG (shown in notifications).
+func tilePNG(_ prayer: PrayerDef, size: CGFloat = 256) -> Data? {
+    guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size), pixelsHigh: Int(size),
+                                     bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                     colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+          let context = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = context
+    let rect = NSRect(x: 0, y: 0, width: size, height: size)
+    NSBezierPath(roundedRect: rect, xRadius: size * 0.22, yRadius: size * 0.22).addClip()
+    NSGradient(starting: color(prayer.sky.0), ending: color(prayer.sky.1))?.draw(in: rect, angle: -90)
+    let config = NSImage.SymbolConfiguration(pointSize: size * 0.42, weight: .medium)
+        .applying(NSImage.SymbolConfiguration(paletteColors: [.white]))
+    if let symbol = NSImage(systemSymbolName: prayer.symbol + ".fill", accessibilityDescription: nil)?
+        .withSymbolConfiguration(config) {
+        let s = symbol.size
+        symbol.draw(in: NSRect(x: (size - s.width) / 2, y: (size - s.height) / 2, width: s.width, height: s.height))
+    }
+    NSGraphicsContext.restoreGraphicsState()
+    return rep.representation(using: .png, properties: [:])
+}
 
 let notifyChoices = [5, 10, 15, 20, 30]
 
@@ -124,6 +163,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     var timer: Timer?
     let defaults = UserDefaults.standard
     var notificationsAllowed = true
+    var shownIcon: String?
 
     var profileId: String {
         get { defaults.string(forKey: "profile") ?? "bik" }
@@ -216,15 +256,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         let id = "\(prayer.key)-\(Int(date.timeIntervalSince1970))"
         guard id != lastNotifiedId else { return }
         lastNotifiedId = id
-        postNotification(id: id, title: "\(prayer.name) edhe \(remainingText(date.timeIntervalSince(now)))",
+        postNotification(id: id, prayer: prayer,
+                         title: "\(prayer.name) edhe \(remainingText(date.timeIntervalSince(now)))",
                          body: "Hyrja e kohës: \(clock(date, t))")
     }
 
-    func postNotification(id: String, title: String, body: String) {
+    func postNotification(id: String, prayer: PrayerDef, title: String, body: String) {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.sound = .default
+        // macOS moves the attached file into its own store, so each notification gets a fresh copy.
+        if let png = tilePNG(prayer) {
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent("sirat4mac-\(UUID().uuidString).png")
+            if (try? png.write(to: url)) != nil,
+               let icon = try? UNNotificationAttachment(identifier: "icon", url: url, options: nil) {
+                content.attachments = [icon]
+            }
+        }
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
     }
 
@@ -280,15 +330,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         let font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.menuBarFont(ofSize: 0).pointSize,
                                                     weight: .regular)
         let title: String
+        var icon: PrayerDef?
         let now = Date()
         if let t = takvim(), let (prayer, date) = nextPrayer(t, now: now) {
-            title = "\(prayer.name) \(remainingText(date.timeIntervalSince(now)))"
+            title = " \(prayer.name) \(remainingText(date.timeIntervalSince(now)))"
+            icon = prayer
             checkNotification(t, now: now)
         } else {
             title = "Sirat4mac ⚠︎"
         }
-        if statusItem.button?.title != title {
-            statusItem.button?.attributedTitle = NSAttributedString(string: title, attributes: [.font: font])
+        guard let button = statusItem.button else { return }
+        if button.title != title {
+            button.attributedTitle = NSAttributedString(string: title, attributes: [.font: font])
+        }
+        if shownIcon != icon?.key {
+            shownIcon = icon?.key
+            button.image = icon.flatMap { menuIcon($0, size: 13) }
+            button.imagePosition = .imageLeading
         }
     }
 
@@ -343,6 +401,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 string: "\(prayer.name)\t\(clock(date, t))",
                 attributes: [.font: font, .foregroundColor: color, .paragraphStyle: para])
             item.state = isNext ? .on : .off
+            item.image = menuIcon(prayer, size: 14)
             item.isEnabled = true   // no action: just keeps normal (not greyed) text
             menu.addItem(item)
         }
@@ -485,7 +544,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         requestNotificationPermission { [self] in
             guard let t = takvim(), let (prayer, date) = nextPrayer(t, now: Date(), prayersOnly: true) else { return }
             let lead = notifyMinutes > 0 ? notifyMinutes : 15
-            postNotification(id: "test-\(Date().timeIntervalSince1970)",
+            postNotification(id: "test-\(Date().timeIntervalSince1970)", prayer: prayer,
                              title: "\(prayer.name) edhe \(lead) min",
                              body: "Hyrja e kohës: \(clock(date, t)) · (njoftim provë)")
         }

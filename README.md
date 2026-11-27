@@ -8,6 +8,8 @@ Në shirit duket kështu: `Akshami 49 min`
 ## Çfarë bën
 
 - Shfaq vaktin e ardhshëm dhe kohën e mbetur, p.sh. `Jacia 21 min` ose `Imsaku 9h 38min`.
+- Çdo vakt ka ikonën e vet: agimi për Imsakun, dielli për Drekën dhe Ikindinë,
+  hëna për Akshamin dhe hëna me yje për Jacinë.
 - Me një klik hapet lista e ditës: Imsaku, Lindja e diellit, Dreka, Ikindia, Akshami dhe Jacia.
   Vakti i ardhshëm del i theksuar, ato që kanë kaluar dalin të zbehta.
 - Përdor takvimet që i ka Sirat: Kosovë (BIK, Prishtinë), Shqipëri (KMSH, me qytete),
