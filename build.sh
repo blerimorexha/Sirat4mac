@@ -19,6 +19,8 @@ echo "Built $APP"
 
 if [[ "${1:-}" == "--install" ]]; then
   pkill -i -x sirat4mac 2>/dev/null || true
+  # Wait for the old copy to quit, or `open` below can fail with error -600.
+  for _ in {1..50}; do pgrep -i -x sirat4mac >/dev/null || break; sleep 0.1; done
   rm -rf /Applications/Sirat4mac.app
   cp -R "$APP" /Applications/Sirat4mac.app
   open /Applications/Sirat4mac.app

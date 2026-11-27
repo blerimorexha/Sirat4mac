@@ -457,6 +457,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 attributes: [.font: font, .foregroundColor: color, .paragraphStyle: para])
             item.state = isNext ? .on : .off
             item.image = menuIcon(prayer, size: 14)
+            if #available(macOS 27.0, *) { item.preferredImageVisibility = .visible }  // macOS 27 hides them by default
             item.isEnabled = true   // no action: just keeps normal (not greyed) text
             menu.addItem(item)
         }
