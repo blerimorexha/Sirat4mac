@@ -267,6 +267,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let defaults = UserDefaults.standard
     var shownIcon: String?
 
+    // The day shown in the open menu (nil = today), and the parts that change with it.
+    var viewDay: Date?
+    var dayLabel: NSButton?
+    var datePicker: NSDatePicker?
+    var listItems: [NSMenuItem] = []
+    var listStart = 0
+
     var profileId: String {
         get { defaults.string(forKey: "profile") ?? "bik" }
         set { defaults.set(newValue, forKey: "profile") }
@@ -411,6 +418,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         refresh()
         menu.removeAllItems()
+        viewDay = nil   // the menu always opens on today
         let now = Date()
 
         guard let t = takvim() else {
@@ -420,19 +428,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
 
-        let shift = shift(for: t)
-        let today = t.times(for: now, shiftMinutes: shift)
-        let next = nextPrayer(t, now: now)
+        // ‹ date ›
+        menu.addItem(dayHeaderItem(t))
 
-        // Date header
-        let df = DateFormatter()
-        df.locale = Locale(identifier: "sq_AL")
-        df.timeZone = t.timeZone
-        df.dateFormat = "EEEE, d MMMM yyyy"
-        let dateText = df.string(from: now)
-        menu.addItem(info(dateText.prefix(1).uppercased() + dateText.dropFirst()))
-
-        if let (prayer, date) = next {
+        if let (prayer, date) = nextPrayer(t, now: now) {
             let item = NSMenuItem()
             item.attributedTitle = NSAttributedString(
                 string: "\(prayer.name): edhe \(remainingText(date.timeIntervalSince(now))) (\(clock(date, t)))",
@@ -442,26 +441,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(.separator())
 
-        // Today's times, aligned in two columns
-        let para = NSMutableParagraphStyle()
-        para.tabStops = [NSTextTab(textAlignment: .right, location: 190)]
-        for (prayer, date) in today {
-            let isNext = next.map { $0.0.key == prayer.key && $0.1 == date } ?? false
-            let isPast = date <= now
-            let font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize,
-                                                        weight: isNext ? .bold : .regular)
-            let color: NSColor = isPast ? .secondaryLabelColor : .labelColor
-            let item = NSMenuItem()
-            item.attributedTitle = NSAttributedString(
-                string: "\(prayer.name)\t\(clock(date, t))",
-                attributes: [.font: font, .foregroundColor: color, .paragraphStyle: para])
-            item.state = isNext ? .on : .off
-            item.image = menuIcon(prayer, size: 14)
-            if #available(macOS 27.0, *) { item.preferredImageVisibility = .visible }  // macOS 27 hides them by default
-            item.isEnabled = true   // no action: just keeps normal (not greyed) text
-            menu.addItem(item)
-        }
+        // The day's times
+        listStart = menu.numberOfItems
+        listItems = prayerItems(t, day: now, now: now)
+        listItems.forEach(menu.addItem)
         menu.addItem(.separator())
+        menu.addItem(datePickerItem(t))
 
         // Location
         let city = currentCity(in: t)
@@ -480,6 +465,154 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item.isEnabled = false
         return item
     }
+
+    /// One row per prayer time of `day`, aligned in two columns.
+    func prayerItems(_ t: Takvim, day: Date, now: Date) -> [NSMenuItem] {
+        let next = nextPrayer(t, now: now)
+        let para = NSMutableParagraphStyle()
+        para.tabStops = [NSTextTab(textAlignment: .right, location: 190)]
+        return t.times(for: day, shiftMinutes: shift(for: t)).map { prayer, date in
+            let isNext = next.map { $0.0.key == prayer.key && $0.1 == date } ?? false
+            let isPast = date <= now
+            let font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize,
+                                                        weight: isNext ? .bold : .regular)
+            let color: NSColor = isPast ? .secondaryLabelColor : .labelColor
+            let item = NSMenuItem()
+            item.attributedTitle = NSAttributedString(
+                string: "\(prayer.name)\t\(clock(date, t))",
+                attributes: [.font: font, .foregroundColor: color, .paragraphStyle: para])
+            item.state = isNext ? .on : .off
+            item.image = menuIcon(prayer, size: 14)
+            if #available(macOS 27.0, *) { item.preferredImageVisibility = .visible }  // macOS 27 hides them by default
+            item.isEnabled = true   // no action: just keeps normal (not greyed) text
+            return item
+        }
+    }
+
+    // MARK: Day navigation
+
+    /// The top row: ‹ date ›. Its buttons work without closing the menu.
+    func dayHeaderItem(_ t: Takvim) -> NSMenuItem {
+        let width: CGFloat = 300, height: CGFloat = 26
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        view.autoresizingMask = [.width]
+
+        func arrow(_ symbol: String, _ tip: String, _ action: Selector, x: CGFloat,
+                   pin: NSView.AutoresizingMask) -> NSButton {
+            let image = NSImage(systemSymbolName: symbol, accessibilityDescription: tip)?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
+            let button = NSButton(image: image ?? NSImage(), target: self, action: action)
+            button.isBordered = false
+            button.toolTip = tip
+            button.frame = NSRect(x: x, y: 1, width: 30, height: 24)
+            button.autoresizingMask = pin
+            return button
+        }
+        view.addSubview(arrow("chevron.left", "Dita e kaluar", #selector(previousDay), x: 8, pin: .maxXMargin))
+        view.addSubview(arrow("chevron.right", "Dita tjetër", #selector(nextDay), x: width - 38, pin: .minXMargin))
+
+        let label = NSButton(title: "", target: self, action: #selector(goToToday))
+        label.isBordered = false
+        label.frame = NSRect(x: 38, y: 1, width: width - 76, height: 24)
+        label.autoresizingMask = .width
+        view.addSubview(label)
+        dayLabel = label
+        updateDayLabel(t)
+
+        let item = NSMenuItem()
+        item.view = view
+        return item
+    }
+
+    /// A submenu with a calendar to jump to any date.
+    func datePickerItem(_ t: Takvim) -> NSMenuItem {
+        let picker = NSDatePicker()
+        picker.datePickerStyle = .clockAndCalendar
+        picker.datePickerElements = .yearMonthDay
+        picker.isBordered = false
+        picker.isBezeled = false
+        picker.drawsBackground = false
+        var calendar = t.calendar
+        calendar.locale = Locale(identifier: "sq_AL")
+        picker.calendar = calendar
+        picker.locale = calendar.locale
+        picker.timeZone = t.timeZone
+        picker.dateValue = Date()
+        picker.target = self
+        picker.action = #selector(pickedDate(_:))
+        let size = picker.fittingSize
+        datePicker = picker
+
+        let today = NSButton(title: "Sot", target: self, action: #selector(goToToday))
+        today.controlSize = .small
+        today.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        today.sizeToFit()
+
+        let pad: CGFloat = 12
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: size.width + 2 * pad,
+                                        height: size.height + today.frame.height + 3 * pad / 2))
+        picker.frame = NSRect(x: pad, y: today.frame.height + pad, width: size.width, height: size.height)
+        today.frame.origin = NSPoint(x: (view.frame.width - today.frame.width) / 2, y: pad / 2)
+        view.addSubview(picker)
+        view.addSubview(today)
+
+        let pickerItem = NSMenuItem()
+        pickerItem.view = view
+        let sub = NSMenu()
+        sub.addItem(pickerItem)
+        let root = NSMenuItem(title: "Zgjidh datën", action: nil, keyEquivalent: "")
+        root.submenu = sub
+        return root
+    }
+
+    func updateDayLabel(_ t: Takvim) {
+        let day = viewDay ?? Date()
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "sq_AL")
+        df.timeZone = t.timeZone
+        df.dateFormat = "EEEE, d MMMM yyyy"
+        var text = df.string(from: day)
+        text = text.prefix(1).uppercased() + text.dropFirst()
+        let cal = t.calendar
+        let days = cal.dateComponents([.day], from: cal.startOfDay(for: Date()), to: cal.startOfDay(for: day)).day ?? 0
+        switch days {
+        case 1: text = "Nesër · " + text
+        case -1: text = "Dje · " + text
+        default: break
+        }
+        dayLabel?.attributedTitle = NSAttributedString(
+            string: text,
+            attributes: [.font: NSFont.systemFont(ofSize: NSFont.systemFontSize, weight: .semibold),
+                         .foregroundColor: NSColor.labelColor])
+        dayLabel?.toolTip = days == 0 ? nil : "Kthehu te sot"
+    }
+
+    /// Shows the prayer times of `day` in the open menu.
+    func showDay(_ day: Date) {
+        guard let t = takvim() else { return }
+        let now = Date()
+        let cal = t.calendar
+        let isToday = cal.isDate(day, inSameDayAs: now)
+        viewDay = isToday ? nil : cal.date(bySettingHour: 12, minute: 0, second: 0, of: day)
+        for item in listItems where item.menu === menu { menu.removeItem(item) }
+        listItems = prayerItems(t, day: viewDay ?? now, now: now)
+        for (i, item) in listItems.enumerated() { menu.insertItem(item, at: listStart + i) }
+        updateDayLabel(t)
+        if let picker = datePicker, !cal.isDate(picker.dateValue, inSameDayAs: viewDay ?? now) {
+            picker.dateValue = viewDay ?? now
+        }
+    }
+
+    func shiftDay(_ days: Int) {
+        guard let t = takvim(),
+              let day = t.calendar.date(byAdding: .day, value: days, to: viewDay ?? Date()) else { return }
+        showDay(day)
+    }
+
+    @objc func previousDay() { shiftDay(-1) }
+    @objc func nextDay() { shiftDay(1) }
+    @objc func goToToday() { showDay(Date()) }
+    @objc func pickedDate(_ sender: NSDatePicker) { showDay(sender.dateValue) }
 
     func profileMenu() -> NSMenuItem {
         let root = NSMenuItem(title: "Takvimi", action: nil, keyEquivalent: "")

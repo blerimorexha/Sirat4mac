@@ -12,6 +12,8 @@ Në shirit duket kështu: `Akshami 49 min`
   hëna për Akshamin dhe hëna me yje për Jacinë.
 - Me një klik hapet lista e ditës: Imsaku, Lindja e diellit, Dreka, Ikindia, Akshami dhe Jacia.
   Vakti i ardhshëm del i theksuar, ato që kanë kaluar dalin të zbehta.
+- Me shigjetat ‹ › lart në listë sheh kohët për ditën e kaluar ose të nesërmen, kurse te
+  **Zgjidh datën** mund të zgjedhësh çfarëdo date nga kalendari. Kliko datën lart (ose **Sot**) për t'u kthyer te sot.
 - Përdor takvimet që i ka Sirat: Kosovë (BIK, Prishtinë), Shqipëri (KMSH, me qytete),
   Maqedoni e Veriut (me qytete) dhe Mali i Zi (Podgoricë).
 - Kohët mund t'i korrigjosh me minuta për qytetin tënd (nga −10 deri në +10).
