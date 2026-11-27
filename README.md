@@ -17,7 +17,9 @@ Në shirit duket kështu: `Akshami 49 min`
 - Kohët mund t'i korrigjosh me minuta për qytetin tënd (nga −10 deri në +10).
 - Njoftim para vaktit (opsional): zgjidh 5, 10, 15, 20 ose 30 minuta te **Njoftim para vaktit**,
   p.sh. `Akshami edhe 15 min`. Vlen për Imsakun, Drekën, Ikindinë, Akshamin dhe Jacinë.
-  Herën e parë macOS kërkon leje për njoftimet: kliko **Lejo**.
+  Njoftimi del lart djathtas me ikonën e vaktit dhe me një tingull, dhe mbyllet me klik ose pas 15 sekondash.
+  Është dritare e vetë Sirat4mac, jo njoftim i macOS: nuk ruhet te Qendra e Njoftimeve
+  dhe del edhe kur është aktiv modi Focus / Mos shqetëso.
 - Ora verore dhe dimërore llogariten vetë.
 - Hapet vetë kur ndizet Mac-u (mund ta çaktivizosh nga lista).
 - Nuk lidhet me internet.

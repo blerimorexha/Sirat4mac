@@ -4,7 +4,6 @@
 
 import Cocoa
 import ServiceManagement
-import UserNotifications
 
 let siratApp = "/Applications/Sirat.app"
 let siratDataDir = siratApp + "/Wrapper/Runner.app/Frameworks/App.framework/flutter_assets/assets/data"
@@ -14,9 +13,9 @@ let siratDataDir = siratApp + "/Wrapper/Runner.app/Frameworks/App.framework/flut
 struct PrayerDef {
     let key: String
     let name: String
-    let isPrayer: Bool          // sunrise ends a prayer time instead of starting one: no notification
-    let symbol: String          // SF Symbol; the ".fill" variant is used in notifications
-    let sky: (UInt32, UInt32)   // notification tile colours, top → bottom
+    let isPrayer: Bool          // sunrise ends a prayer time instead of starting one: no reminder
+    let symbol: String          // SF Symbol; the ".fill" variant is used in the reminder popup
+    let sky: (UInt32, UInt32)   // popup icon colours, top → bottom
 }
 
 let prayerDefs: [PrayerDef] = [
@@ -43,26 +42,20 @@ func menuIcon(_ prayer: PrayerDef, size: CGFloat) -> NSImage? {
     return image
 }
 
-/// A rounded sky-coloured tile with the prayer's white icon, as PNG (shown in notifications).
-func tilePNG(_ prayer: PrayerDef, size: CGFloat = 256) -> Data? {
-    guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size), pixelsHigh: Int(size),
-                                     bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                                     colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
-          let context = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
-    NSGraphicsContext.saveGraphicsState()
-    NSGraphicsContext.current = context
-    let rect = NSRect(x: 0, y: 0, width: size, height: size)
-    NSBezierPath(roundedRect: rect, xRadius: size * 0.22, yRadius: size * 0.22).addClip()
-    NSGradient(starting: color(prayer.sky.0), ending: color(prayer.sky.1))?.draw(in: rect, angle: -90)
-    let config = NSImage.SymbolConfiguration(pointSize: size * 0.42, weight: .medium)
-        .applying(NSImage.SymbolConfiguration(paletteColors: [.white]))
-    if let symbol = NSImage(systemSymbolName: prayer.symbol + ".fill", accessibilityDescription: nil)?
-        .withSymbolConfiguration(config) {
-        let s = symbol.size
-        symbol.draw(in: NSRect(x: (size - s.width) / 2, y: (size - s.height) / 2, width: s.width, height: s.height))
+/// The prayer's white icon on a rounded sky-coloured tile (shown in the reminder popup).
+func tileImage(_ prayer: PrayerDef, size: CGFloat) -> NSImage {
+    NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
+        NSBezierPath(roundedRect: rect, xRadius: size * 0.225, yRadius: size * 0.225).addClip()
+        NSGradient(starting: color(prayer.sky.0), ending: color(prayer.sky.1))?.draw(in: rect, angle: -90)
+        let config = NSImage.SymbolConfiguration(pointSize: size * 0.45, weight: .medium)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [.white]))
+        if let symbol = NSImage(systemSymbolName: prayer.symbol + ".fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(config) {
+            let s = symbol.size
+            symbol.draw(in: NSRect(x: (size - s.width) / 2, y: (size - s.height) / 2, width: s.width, height: s.height))
+        }
+        return true
     }
-    NSGraphicsContext.restoreGraphicsState()
-    return rep.representation(using: .png, properties: [:])
 }
 
 let notifyChoices = [5, 10, 15, 20, 30]
@@ -153,16 +146,125 @@ final class Takvim {
     }
 }
 
+// MARK: - Reminder popup
+
+/// A small banner in the top-right corner that looks like a notification. Sirat4mac uses it instead of
+/// a macOS notification because macOS puts the app's own icon (blank for self-built apps) on the left
+/// of every notification, and the prayer's icon belongs there.
+@MainActor
+final class ReminderPopup {
+    private var panel: NSPanel?
+    private var closeTimer: Timer?
+    let visibleSeconds: TimeInterval = 15
+
+    func show(_ prayer: PrayerDef, title: String, body: String, on screen: NSScreen?) {
+        close(animated: false)
+        guard let screen = screen ?? NSScreen.main ?? NSScreen.screens.first else { return }
+
+        let size = NSSize(width: 344, height: 68)
+        let area = screen.visibleFrame
+        let frame = NSRect(x: area.maxX - size.width - 14, y: area.maxY - size.height - 10,
+                           width: size.width, height: size.height)
+
+        let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
+                            backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        panel.level = .statusBar
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        panel.hidesOnDeactivate = false
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+
+        let background = ClickView(frame: NSRect(origin: .zero, size: size))
+        background.material = .popover
+        background.blendingMode = .behindWindow
+        background.state = .active
+        background.maskImage = Self.roundedMask(radius: 18)
+        background.onClick = { [weak self] in self?.close(animated: true) }
+        panel.contentView = background
+
+        let icon = NSImageView(image: tileImage(prayer, size: 40))
+        icon.frame = NSRect(x: 14, y: (size.height - 40) / 2, width: 40, height: 40)
+        background.addSubview(icon)
+
+        let textX: CGFloat = 66, textWidth = size.width - textX - 14
+        let titleLabel = NSTextField(labelWithString: title)
+        titleLabel.font = .boldSystemFont(ofSize: 13)
+        titleLabel.textColor = .labelColor
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.frame = NSRect(x: textX, y: 35, width: textWidth, height: 18)
+        background.addSubview(titleLabel)
+
+        let bodyLabel = NSTextField(labelWithString: body)
+        bodyLabel.font = .systemFont(ofSize: 13)
+        bodyLabel.textColor = .labelColor
+        bodyLabel.lineBreakMode = .byTruncatingTail
+        bodyLabel.frame = NSRect(x: textX, y: 15, width: textWidth, height: 18)
+        background.addSubview(bodyLabel)
+
+        // Slide in from the right, like a notification.
+        panel.alphaValue = 0
+        panel.setFrame(frame.offsetBy(dx: 40, dy: 0), display: false)
+        panel.orderFrontRegardless()
+        panel.invalidateShadow()
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.25
+            panel.animator().alphaValue = 1
+            panel.animator().setFrame(frame, display: true)
+        }
+        self.panel = panel
+        NSSound(named: "Glass")?.play()
+
+        let timer = Timer(timeInterval: visibleSeconds, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.close(animated: true) }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        closeTimer = timer
+    }
+
+    func close(animated: Bool) {
+        closeTimer?.invalidate()
+        closeTimer = nil
+        guard let panel else { return }
+        self.panel = nil
+        guard animated else { panel.orderOut(nil); return }
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = 0.2
+            panel.animator().alphaValue = 0
+        }, completionHandler: { panel.orderOut(nil) })
+    }
+
+    private static func roundedMask(radius: CGFloat) -> NSImage {
+        let edge = radius * 2 + 1
+        let image = NSImage(size: NSSize(width: edge, height: edge), flipped: false) { rect in
+            NSColor.black.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+            return true
+        }
+        image.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
+        image.resizingMode = .stretch
+        return image
+    }
+}
+
+/// The popup's blurred background; a click anywhere closes the popup.
+final class ClickView: NSVisualEffectView {
+    var onClick: (() -> Void)?
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) { onClick?() }
+}
+
 // MARK: - App
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotificationCenterDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     let menu = NSMenu()
+    let popup = ReminderPopup()
     var takvimCache: [String: Takvim] = [:]
     var timer: Timer?
     let defaults = UserDefaults.standard
-    var notificationsAllowed = true
     var shownIcon: String?
 
     var profileId: String {
@@ -192,9 +294,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         menu.delegate = self
         menu.autoenablesItems = false
         statusItem.menu = menu
-
-        UNUserNotificationCenter.current().delegate = self
-        if notifyMinutes > 0 { requestNotificationPermission(openSettingsIfDenied: false) }
 
         // Start automatically at login the first time the app runs.
         if !defaults.bool(forKey: "didSetupLogin") {
@@ -249,63 +348,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         return next
     }
 
-    // MARK: Notifications
+    // MARK: Reminders
 
     func checkNotification(_ t: Takvim, now: Date) {
         guard let (prayer, date) = notificationDue(t, now: now, lead: notifyMinutes) else { return }
         let id = "\(prayer.key)-\(Int(date.timeIntervalSince1970))"
         guard id != lastNotifiedId else { return }
         lastNotifiedId = id
-        postNotification(id: id, prayer: prayer,
-                         title: "\(prayer.name) edhe \(remainingText(date.timeIntervalSince(now)))",
-                         body: "Hyrja e kohës: \(clock(date, t))")
+        showReminder(prayer, title: "\(prayer.name) edhe \(remainingText(date.timeIntervalSince(now)))",
+                     body: "Hyrja e kohës: \(clock(date, t))")
     }
 
-    func postNotification(id: String, prayer: PrayerDef, title: String, body: String) {
-        let content = UNMutableNotificationContent()
-        content.title = title
-        content.body = body
-        content.sound = .default
-        // macOS moves the attached file into its own store, so each notification gets a fresh copy.
-        if let png = tilePNG(prayer) {
-            let url = FileManager.default.temporaryDirectory
-                .appendingPathComponent("sirat4mac-\(UUID().uuidString).png")
-            if (try? png.write(to: url)) != nil,
-               let icon = try? UNNotificationAttachment(identifier: "icon", url: url, options: nil) {
-                content.attachments = [icon]
-            }
-        }
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
-    }
-
-    /// Asks macOS for permission (a prompt appears only the first time).
-    func requestNotificationPermission(openSettingsIfDenied: Bool = true,
-                                       then action: (@MainActor () -> Void)? = nil) {
-        Task {
-            let center = UNUserNotificationCenter.current()
-            let granted = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
-            notificationsAllowed = granted
-            if granted {
-                action?()
-            } else if openSettingsIfDenied {
-                openNotificationSettings()
-            }
-        }
-    }
-
-    func updateNotificationStatus() {
-        Task {
-            let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
-            notificationsAllowed = status == .authorized || status == .provisional
-        }
-    }
-
-    // Show banners even while the menu is open.
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
-                                            willPresent notification: UNNotification,
-                                            withCompletionHandler completionHandler:
-                                            @escaping (UNNotificationPresentationOptions) -> Void) {
-        completionHandler([.banner, .list, .sound])
+    /// Shows the popup on the display whose menu bar holds Sirat4mac.
+    func showReminder(_ prayer: PrayerDef, title: String, body: String) {
+        popup.show(prayer, title: title, body: body, on: statusItem.button?.window?.screen)
     }
 
     // MARK: Formatting
@@ -354,7 +410,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         refresh()
-        updateNotificationStatus()
         menu.removeAllItems()
         let now = Date()
 
@@ -415,12 +470,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         menu.addItem(profileMenu())
         menu.addItem(adjustMenu())
         menu.addItem(notifyMenu())
-        if notifyMinutes > 0 && !notificationsAllowed {
-            let warn = NSMenuItem(title: "⚠︎ Njoftimet janë të ndaluara – lejoji këtu",
-                                  action: #selector(openNotificationSettings), keyEquivalent: "")
-            warn.target = self
-            menu.addItem(warn)
-        }
         menu.addItem(.separator())
         addFooter(to: menu)
     }
@@ -536,25 +585,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     @objc func pickNotify(_ sender: NSMenuItem) {
         notifyMinutes = sender.tag
-        if sender.tag > 0 { requestNotificationPermission() }
         refresh()
     }
 
     @objc func sendTestNotification() {
-        requestNotificationPermission { [self] in
-            guard let t = takvim(), let (prayer, date) = nextPrayer(t, now: Date(), prayersOnly: true) else { return }
-            let lead = notifyMinutes > 0 ? notifyMinutes : 15
-            postNotification(id: "test-\(Date().timeIntervalSince1970)", prayer: prayer,
-                             title: "\(prayer.name) edhe \(lead) min",
-                             body: "Hyrja e kohës: \(clock(date, t)) · (njoftim provë)")
-        }
-    }
-
-    @objc func openNotificationSettings() {
-        let id = Bundle.main.bundleIdentifier ?? ""
-        if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=\(id)") {
-            NSWorkspace.shared.open(url)
-        }
+        guard let t = takvim(), let (prayer, date) = nextPrayer(t, now: Date(), prayersOnly: true) else { return }
+        let lead = notifyMinutes > 0 ? notifyMinutes : 15
+        showReminder(prayer, title: "\(prayer.name) edhe \(lead) min",
+                     body: "Hyrja e kohës: \(clock(date, t)) · (njoftim provë)")
     }
 
     @objc func openSirat() {
